@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 动态追加常见 Node 运行时与包管理目录以适配不同本机环境
+for candidate in \
+  "${HOME}/.vfox/sdks/nodejs/bin" \
+  "${HOME}/.volta/bin" \
+  "${HOME}/.asdf/shims" \
+  "${HOME}/.local/share/mise/shims" \
+  "${HOME}/.nvm/current/bin" \
+  "/opt/homebrew/bin" \
+  "/usr/local/bin"
+do
+  if [ -d "${candidate}" ]; then
+    export PATH="${candidate}:${PATH}"
+  fi
+done
+
+if ! command -v node >/dev/null 2>&1 && [ -d "${HOME}/.nvm/versions/node" ]; then
+  latest_nvm_bin="$(find "${HOME}/.nvm/versions/node" -mindepth 2 -maxdepth 2 -type d -name bin 2>/dev/null | sort -V | tail -n 1 || true)"
+  if [ -n "${latest_nvm_bin}" ] && [ -d "${latest_nvm_bin}" ]; then
+    export PATH="${latest_nvm_bin}:${PATH}"
+  fi
+fi
+
+PLUGIN_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+exec node "${PLUGIN_ROOT}/src/server.mjs" "$@"

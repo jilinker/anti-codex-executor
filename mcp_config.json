@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "console": {
+      "command": "bash",
+      "args": ["${PLUGIN_ROOT}/bin/codex-mcp-server", "--data-dir", "${PLUGIN_DATA}"]
+    }
+  }
+}
