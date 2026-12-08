@@ -96,7 +96,7 @@ function buildToolDefinitions() {
     },
     {
       name: "codex_run",
-      description: "统一调度 Codex 执行器全部操作（只需授权一次）。通过 action 区分：preferences 读取当前配置与模型目录；start 启动新任务；resume 基于原会话续跑；review 发起只读评审；wait 获取结果或等待完成；cancel 中止运行中任务。默认 start/resume/review 采取手动验收以节省 Token，启动后请结束本轮待用户在右侧控制台点击「通知验收」。",
+      description: "统一调度 Codex 执行器子代理全部操作（只需授权一次），覆盖代码探索、源码查询、修改实现、测试验证与只读评审。通过 action 区分：preferences 读取当前配置与模型目录；start 启动新任务（探索/查询可指定 sandbox=read-only）；resume 基于原会话续跑；review 发起只读评审；wait 获取结果或等待完成；cancel 中止运行中任务。每次会话首次调用前须询问用户是否开启全自动模式，未回复或未明确确认时默认走手动通知（启动后结束当前轮次，待用户在右侧控制台点击「通知验收」）。",
       inputSchema: {
         type: "object",
         required: ["action"],
@@ -356,7 +356,7 @@ async function handleCodexRunAction(input, manager) {
         `标题: ${run.title}`,
         `模型: ${run.model} (${run.reasoningEffort}) | 沙盒: ${run.sandbox} | Worktree: ${run.worktree}`,
         `目录: ${run.cwd}`,
-        `任务已在后台异步启动。默认请结束当前轮次以节省 Token，由用户在右侧「Codex 控制台」查看实时日志并在完成后点击「通知验收」；仅当用户明确要求自动等待完成时，才调用 codex_run(action="wait", runId="${run.runId}")。`,
+        `任务已在后台异步启动。默认请结束当前轮次以节省 Token，由用户在右侧「Codex 控制台」查看实时日志并在完成后点击「通知验收」（若本会话尚未询问是否开启全自动且未收到确认，默认走手动通知；仅当用户明确开启全自动模式或明确要求自动等待时，才调用 codex_run(action="wait", runId="${run.runId}")）。`,
       ].join("\n");
       return okResult(text, {
         runId: run.runId,
@@ -374,7 +374,7 @@ async function handleCodexRunAction(input, manager) {
       const text = [
         `已启动 Codex 续跑任务 ${run.runId}`,
         `模型: ${run.model} (${run.reasoningEffort}) | 会话: ${run.sessionId || "last"}`,
-        `任务已在后台异步启动。默认请结束当前轮次以节省 Token，由用户在右侧「Codex 控制台」查看实时日志并在完成后点击「通知验收」；仅当用户明确要求自动等待完成时，才调用 codex_run(action="wait", runId="${run.runId}")。`,
+        `任务已在后台异步启动。默认请结束当前轮次以节省 Token，由用户在右侧「Codex 控制台」查看实时日志并在完成后点击「通知验收」（若本会话尚未询问是否开启全自动且未收到确认，默认走手动通知；仅当用户明确开启全自动模式或明确要求自动等待时，才调用 codex_run(action="wait", runId="${run.runId}")）。`,
       ].join("\n");
       return okResult(text, {
         runId: run.runId,
@@ -392,7 +392,7 @@ async function handleCodexRunAction(input, manager) {
       const text = [
         `已启动 Codex 独立评审 ${run.runId}`,
         `模型: ${run.model} (${run.reasoningEffort}) | 范围: ${run.reviewTarget}`,
-        `任务已在后台异步启动。默认请结束当前轮次以节省 Token，由用户在右侧「Codex 控制台」查看实时日志并在完成后点击「通知验收」；仅当用户明确要求自动等待完成时，才调用 codex_run(action="wait", runId="${run.runId}")。`,
+        `任务已在后台异步启动。默认请结束当前轮次以节省 Token，由用户在右侧「Codex 控制台」查看实时日志并在完成后点击「通知验收」（若本会话尚未询问是否开启全自动且未收到确认，默认走手动通知；仅当用户明确开启全自动模式或明确要求自动等待时，才调用 codex_run(action="wait", runId="${run.runId}")）。`,
       ].join("\n");
       return okResult(text, {
         runId: run.runId,

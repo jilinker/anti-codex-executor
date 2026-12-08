@@ -2,14 +2,17 @@
   "name": "codex-executor",
   "displayName": "Codex Executor",
   "version": "1.0.0",
-  "description": "Antigravity 编排 + Codex 执行器完全体插件：提供左右分栏 Codex 控制台、结构化实时日志与单一入口 codex_run（支持一次性 Always Allow 授权）。",
+  "description": "Antigravity 编排大脑 + Codex 全流程执行子代理插件：将代码探索、信息查询、修改重构、测试验证与独立评审尽可能下沉给 Codex，提供左右分栏实时控制台、单入口 codex_run（一次性 Always Allow 授权）与在线版本更新。",
   "logo": "assets/logo.svg",
   "author": {
-    "name": "ajie"
+    "name": "jackie",
+    "url": "https://github.com/jilinker"
   },
+  "homepage": "https://github.com/jilinker/anti-codex-executor",
+  "repository": "https://github.com/jilinker/anti-codex-executor",
   "suggestedPrompts": [
-    "打开 Codex 控制台查看模型配置、会话列表与权限设置",
-    "先拆解这个需求并确认方案，再派发给 Codex 实现并由我通知验收",
-    "让 Codex 对当前未提交改动做一次独立代码评审"
+    "派发 Codex 作为子代理先探索定位这个模块的实现并给出结论",
+    "先拆解需求并确认是否开启全自动模式，再交由 Codex 实现与测试",
+    "让 Codex 对当前未提交改动做一次独立只读代码评审"
   ]
 }
