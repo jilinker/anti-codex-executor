@@ -259,6 +259,16 @@ ${cssText}
         </div>
 
         <div class="rail-filters">
+          <div class="rail-scope-row">
+            <span id="railScopeBadge" class="rail-scope-badge" title="当前显示的会话范围">当前会话</span>
+            <label class="switch-inline rail-scope-toggle" title="默认关闭 仅查看当前 Antigravity 会话对应的 Codex 任务 开启后查看全部">
+              <span>查看全部</span>
+              <button id="showAllSessionsSwitch" type="button" role="switch" aria-checked="false" aria-label="查看全部会话" class="switch-track switch-sm">
+                <span id="showAllSessionsKnob" class="switch-knob"></span>
+              </button>
+            </label>
+          </div>
+
           <div class="search-wrap">
             <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="11" cy="11" r="8"></circle>

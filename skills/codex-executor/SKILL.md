@@ -83,20 +83,27 @@ grant **Always Allow** once), alongside `codex_open_console` for the panel.
 
 Author a self-contained task brief covering Goal, Scope & Files (allowed vs.
 do-not-touch), Constraints & Conventions (explicitly include project comment
-and style rules), Acceptance Criteria, and Output Format, then call:
+and style rules), Acceptance Criteria, and Output Format, then call (always pass
+`conversationId` using the current Antigravity `Conversation ID` from
+`<user_information>` so the right-side **Codex 控制台** panel tracks this
+conversation by default):
 
 - **Exploration / Querying / Implementation / Testing**:
-  `codex_run({ action: "start", title, cwd, prompt, ...optionalOverrides })`
+  `codex_run({ action: "start", title, cwd, conversationId, prompt, ...optionalOverrides })`
   (Use `sandbox: "read-only"` for pure exploration/query tasks; omit `model`,
   `reasoningEffort`, `sandbox`, `worktree`, and `autoApprove` when following
   the panel's saved preferences for write/test tasks.)
 - **Independent Code Review**:
-  `codex_run({ action: "review", cwd, target, base, commit, prompt, title })`
+  `codex_run({ action: "review", cwd, conversationId, target, base, commit, prompt, title })`
 
-When the right-side **Codex 控制台** panel is already open, it automatically
-discovers newly started runs and streams live logs without needing an extra
-`codex_open_console` call on every dispatch. Only call `codex_open_console({ runId })`
-if the user has not opened the panel yet or explicitly asks to open/focus it.
+On the **first** Codex dispatch in a conversation (or whenever the user asks to
+open/focus the panel), call `codex_open_console({ conversationId, runId })` so
+the right-side **Codex 控制台** panel binds to and follows the current
+Antigravity conversation by default (showing only this conversation's Codex
+sessions unless the user toggles **查看全部**). Once bound, subsequent
+dispatches in the same conversation only need `codex_run` with the same
+`conversationId`—the panel automatically discovers new runs for that
+conversation.
 
 The plugin automatically passes `--skip-git-repo-check` when `cwd` is outside
 a Git repository. Never run `git init` in an empty or non-Git directory just to
@@ -143,7 +150,7 @@ If post-run verification of a `succeeded` run finds defects or convention
 violations (never auto-rework after user cancellation or interruption):
 
 1. Prepare concrete, file-and-line feedback.
-2. Call `codex_run({ action: "resume", runId, cwd, prompt: feedback })` to
+2. Call `codex_run({ action: "resume", runId, cwd, conversationId, prompt: feedback })` to
    continue the same Codex session rather than starting cold.
 3. Follow the conversation's confirmed mode: if Full-Auto was explicitly enabled,
    wait with `codex_run({ action: "wait", runId, timeoutSec: 55 })`; otherwise

@@ -28,10 +28,24 @@ const VALID_EFFORTS = new Set([
   "ultra",
 ]);
 
-const MAX_RETAINED_RUNS = 50;
+const MAX_RETAINED_RUNS = 200;
 const MAX_TEXT_PREVIEW_BYTES = 131072;
 const LOG_TAIL_BYTES = 8192;
 const ANSI_ESCAPE_REGEX = /\x1B\[[0-?]*[ -/]*[@-~]/g;
+
+/**
+ * 规范化 Antigravity 会话标识
+ *
+ * @param value 原始会话标识值
+ * @return 非空字符串或 null
+ */
+function normalizeConversationId(value) {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
 
 /**
  * 去除字符串中的 ANSI 控制序列以便界面清晰展示
@@ -232,6 +246,7 @@ export class CodexRunManager extends EventEmitter {
       try {
         const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
         if (meta && meta.runId) {
+          meta.conversationId = normalizeConversationId(meta.conversationId);
           if (meta.status === "running") {
             meta.status = "failed";
             meta.endedAt = new Date().toISOString();
@@ -369,6 +384,7 @@ export class CodexRunManager extends EventEmitter {
       kind: params.kind,
       title: String(params.title || "Codex 任务").trim(),
       cwd: params.cwd,
+      conversationId: normalizeConversationId(params.conversationId),
       model: params.model,
       reasoningEffort: params.reasoningEffort,
       sandbox: params.sandbox,
@@ -447,6 +463,7 @@ export class CodexRunManager extends EventEmitter {
       kind: "exec",
       title: input.title || prompt.split(/\r?\n/)[0].slice(0, 48),
       cwd,
+      conversationId: normalizeConversationId(input.conversationId),
       prompt,
       model,
       reasoningEffort,
@@ -527,10 +544,23 @@ export class CodexRunManager extends EventEmitter {
 
     this.assertNoConcurrentWriteConflict(resolvedCwd, sandbox, worktree);
 
+    let resolvedConversationId =
+      normalizeConversationId(input.conversationId) ||
+      normalizeConversationId(prevMeta?.conversationId);
+    if (!resolvedConversationId && resolvedSessionId) {
+      for (const candidate of this.listRuns()) {
+        if (candidate.sessionId === resolvedSessionId && candidate.conversationId) {
+          resolvedConversationId = candidate.conversationId;
+          break;
+        }
+      }
+    }
+
     const meta = this.createRunRecord({
       kind: "resume",
       title: input.title || `续跑 ${prevMeta?.title || resolvedSessionId || "最近会话"}`,
       cwd: resolvedCwd,
+      conversationId: resolvedConversationId,
       prompt,
       model,
       reasoningEffort,
@@ -592,6 +622,7 @@ export class CodexRunManager extends EventEmitter {
       kind: "review",
       title: input.title || `代码评审 ${target}`,
       cwd,
+      conversationId: normalizeConversationId(input.conversationId),
       prompt: prompt || `[review --${target}]`,
       model,
       reasoningEffort,
@@ -954,14 +985,20 @@ export class CodexRunManager extends EventEmitter {
   }
 
   /**
-   * 批量删除所有已结束的历史任务并保留运行中任务
+   * 批量删除已结束的历史任务并保留运行中任务
+   * 传入 conversationId 时仅清理对应会话的已结束任务
    *
+   * @param conversationId 可选的 Antigravity 会话标识
    * @return 包含删除数量与剩余任务列表的结果对象
    */
-  clearEndedRuns() {
+  clearEndedRuns(conversationId = null) {
+    const targetConversationId = normalizeConversationId(conversationId);
     let deletedCount = 0;
     for (const [runId, meta] of Array.from(this.runs.entries())) {
       if (meta.status === "running") {
+        continue;
+      }
+      if (targetConversationId && meta.conversationId !== targetConversationId) {
         continue;
       }
       this.runs.delete(runId);

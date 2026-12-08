@@ -41,6 +41,7 @@ interface CodexRunMeta {
   kind: string;
   title: string;
   cwd: string;
+  conversationId?: string | null;
   model: string;
   reasoningEffort: string;
   sandbox: string;
@@ -97,6 +98,10 @@ interface ConsoleState {
   preferences: CodexPreferences;
   runs: CodexRunMeta[];
   selectedRunId: string | null;
+  /** 当前绑定的 Antigravity 会话标识 */
+  currentConversationId: string | null;
+  /** 是否查看全部会话的历史记录 默认关闭仅看当前会话 */
+  showAllSessions: boolean;
   activeTab: "log" | "last" | "prompt";
   /** 执行配置默认收起 仅在用户打开时显示详细选项 */
   configCollapsed: boolean;
@@ -142,6 +147,8 @@ const state: ConsoleState = {
   },
   runs: [],
   selectedRunId: null,
+  currentConversationId: null,
+  showAllSessions: false,
   activeTab: "log",
   configCollapsed: true,
   railOpenWide: true,
@@ -500,10 +507,114 @@ function renderVersionSection(): void {
 }
 
 /**
+ * 判断当前是否处于无所属对话的全局侧边栏视图
+ *
+ * @return 处于全局视图时返回 true
+ */
+function isGlobalViewMode(): boolean {
+  return !app.getHostCapabilities()?.message && !state.currentConversationId;
+}
+
+/**
+ * 判断当前是否展示全部 Antigravity 会话的任务记录
+ *
+ * @return 开启查看全部或处于全局视图时返回 true
+ */
+function isShowingAllSessions(): boolean {
+  return state.showAllSessions || isGlobalViewMode();
+}
+
+/**
+ * 获取当前会话范围下可见的 Codex 任务集合
+ *
+ * @return 过滤后的任务元数据数组
+ */
+function getScopeRuns(): CodexRunMeta[] {
+  if (isShowingAllSessions()) {
+    return state.runs;
+  }
+  if (!state.currentConversationId) {
+    return [];
+  }
+  return state.runs.filter((r) => r.conversationId === state.currentConversationId);
+}
+
+/**
+ * 清空当前选中任务的内存日志缓冲与预览文本
+ */
+function resetSelectedLogBuffer(): void {
+  state.logText = "";
+  state.logOffset = 0;
+  state.partialLineBuffer = "";
+  state.renderedLineCount = 0;
+  state.lastMessage = "";
+  state.promptPreview = "";
+}
+
+/**
+ * 从宿主上下文或页面查询参数中提取 Antigravity 会话标识
+ *
+ * @param ctx 宿主上下文对象
+ * @return 提取到的会话标识或 null
+ */
+function extractConversationIdFromContext(
+  ctx: Record<string, unknown> | undefined | null
+): string | null {
+  const obj = ctx && typeof ctx === "object" ? ctx : {};
+  const nestedConv =
+    obj.conversation && typeof obj.conversation === "object"
+      ? (obj.conversation as Record<string, unknown>)
+      : {};
+  const searchConv =
+    typeof window !== "undefined"
+      ? new URLSearchParams(window.location.search).get("conversationId")
+      : null;
+  const candidates = [
+    obj.conversationId,
+    obj["com.google.antigravity/conversationId"],
+    nestedConv.id,
+    nestedConv.conversationId,
+    obj.cascadeId,
+    searchConv,
+  ];
+  for (const item of candidates) {
+    if (typeof item === "string" && item.trim()) {
+      return item.trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * 绑定或切换当前面板跟随的 Antigravity 会话并在需要时重置选中项
+ *
+ * @param convId 目标会话标识
+ * @return 绑定状态或可见列表选区发生变化时返回 true
+ */
+function applyConversationBinding(convId: string | null | undefined): boolean {
+  const nextId = typeof convId === "string" && convId.trim() ? convId.trim() : null;
+  if (!nextId || nextId === state.currentConversationId) {
+    return false;
+  }
+  state.currentConversationId = nextId;
+  if (!isShowingAllSessions()) {
+    const scoped = getScopeRuns();
+    if (!scoped.some((r) => r.runId === state.selectedRunId)) {
+      stopPollingTimer();
+      state.selectedRunId = scoped[0]?.runId || null;
+      resetSelectedLogBuffer();
+      return true;
+    }
+  }
+  return true;
+}
+
+/**
  * 更新顶部总览状态徽章 宿主能力按钮与会话栏计数器
  */
 function renderHeaderStatus(): void {
-  const runningRuns = state.runs.filter((r) => r.status === "running");
+  const scopedRuns = getScopeRuns();
+  const runningRuns = scopedRuns.filter((r) => r.status === "running");
   const pill = byId<HTMLDivElement>("headerStatusPill");
   const ping = byId<HTMLSpanElement>("headerStatusPing");
   const text = byId<HTMLSpanElement>("headerStatusText");
@@ -522,7 +633,7 @@ function renderHeaderStatus(): void {
     text.textContent = "就绪";
   }
 
-  byId<HTMLSpanElement>("railToggleLabel").textContent = `会话栏 (${state.runs.length})`;
+  byId<HTMLSpanElement>("railToggleLabel").textContent = `会话栏 (${scopedRuns.length})`;
   renderVersionBadge();
 
   const caps = app.getHostCapabilities();
@@ -655,7 +766,7 @@ function renderModelOptions(selectEl: HTMLSelectElement, currentValue: string): 
  */
 function getFilteredRuns(): CodexRunMeta[] {
   const q = state.historyQuery.trim().toLowerCase();
-  return state.runs.filter((run) => {
+  return getScopeRuns().filter((run) => {
     if (state.historyFilter === "running" && run.status !== "running") {
       return false;
     }
@@ -701,7 +812,43 @@ function renderSessionRail(): void {
     backdrop.classList.add("hidden");
   }
 
-  byId<HTMLSpanElement>("railCountTitle").textContent = `会话列表 (${state.runs.length})`;
+  const scopedRuns = getScopeRuns();
+  const globalView = isGlobalViewMode();
+  const showingAll = isShowingAllSessions();
+
+  const scopeBadge = byId<HTMLSpanElement>("railScopeBadge");
+  scopeBadge.className = "rail-scope-badge";
+  if (globalView) {
+    scopeBadge.textContent = "全局视图";
+    scopeBadge.title = "侧边栏全局视图无所属对话，默认展示全部会话";
+    scopeBadge.classList.add("is-all");
+  } else if (showingAll) {
+    scopeBadge.textContent = "全部会话";
+    scopeBadge.title = state.currentConversationId
+      ? `正在查看全部 Antigravity 会话（当前会话 ${state.currentConversationId}）`
+      : "正在查看全部历史 Codex 会话";
+    scopeBadge.classList.add("is-all");
+  } else {
+    scopeBadge.textContent = "当前会话";
+    scopeBadge.title = state.currentConversationId
+      ? `仅显示当前 Antigravity 会话 ${state.currentConversationId} 的 Codex 任务`
+      : "尚未绑定到当前 Antigravity 会话，派发任务后将自动跟随";
+    if (state.currentConversationId) {
+      scopeBadge.classList.add("is-bound");
+    }
+  }
+
+  updateSwitchUi("showAllSessionsSwitch", showingAll);
+  const showAllBtn = byId<HTMLButtonElement>("showAllSessionsSwitch");
+  showAllBtn.disabled = globalView;
+  showAllBtn.closest(".rail-scope-toggle")?.classList.toggle("is-disabled", globalView);
+
+  const countTitle = byId<HTMLSpanElement>("railCountTitle");
+  countTitle.textContent = `会话列表 (${scopedRuns.length})`;
+  countTitle.title =
+    !showingAll && state.runs.length > scopedRuns.length
+      ? `当前会话 ${scopedRuns.length} 条 / 全部 ${state.runs.length} 条`
+      : `共 ${scopedRuns.length} 条会话记录`;
 
   byId<HTMLDivElement>("historyFilterChips")
     .querySelectorAll<HTMLButtonElement>(".filter-chip")
@@ -710,7 +857,7 @@ function renderSessionRail(): void {
       chip.classList.toggle("is-active", active);
     });
 
-  const endedCount = state.runs.filter((r) => r.status !== "running").length;
+  const endedCount = scopedRuns.filter((r) => r.status !== "running").length;
   const clearBtn = byId<HTMLButtonElement>("clearEndedBtn");
   clearBtn.disabled = endedCount === 0;
   if (state.clearConfirmArmed && endedCount > 0) {
@@ -728,10 +875,30 @@ function renderSessionRail(): void {
   if (filtered.length === 0) {
     const empty = document.createElement("div");
     empty.className = "rail-empty";
-    empty.textContent =
-      state.runs.length === 0
-        ? "尚无 Codex 会话记录"
-        : "没有匹配当前筛选条件的会话";
+    if (scopedRuns.length === 0 && !showingAll && state.runs.length > 0) {
+      const mainText = document.createElement("div");
+      mainText.textContent = state.currentConversationId
+        ? "当前会话尚无 Codex 记录"
+        : "当前会话尚未关联 Codex 记录";
+      const subText = document.createElement("div");
+      subText.className = "rail-empty-sub";
+      subText.textContent = `另有 ${state.runs.length} 条其他会话记录`;
+      const showAllAction = document.createElement("button");
+      showAllAction.type = "button";
+      showAllAction.className = "btn btn-xs rail-empty-action";
+      showAllAction.textContent = `查看全部 (${state.runs.length})`;
+      showAllAction.addEventListener("click", () => {
+        toggleShowAllSessions(true);
+      });
+      empty.appendChild(mainText);
+      empty.appendChild(subText);
+      empty.appendChild(showAllAction);
+    } else {
+      empty.textContent =
+        scopedRuns.length === 0
+          ? "尚无 Codex 会话记录"
+          : "没有匹配当前筛选条件的会话";
+    }
     listEl.appendChild(empty);
     return;
   }
@@ -806,7 +973,29 @@ function renderSessionRail(): void {
 
     const modelLine = document.createElement("div");
     modelLine.className = "session-model";
-    modelLine.textContent = `${run.model} · ${run.reasoningEffort}`;
+    const modelText = document.createElement("span");
+    modelText.className = "session-model-text";
+    modelText.textContent = `${run.model} · ${run.reasoningEffort}`;
+    modelLine.appendChild(modelText);
+
+    if (showingAll) {
+      const convTag = document.createElement("span");
+      const isCurrent = Boolean(
+        state.currentConversationId && run.conversationId === state.currentConversationId
+      );
+      convTag.className = `session-conv-tag${isCurrent ? " is-current" : ""}`;
+      if (isCurrent) {
+        convTag.textContent = "当前会话";
+        convTag.title = `当前 Antigravity 会话 ${run.conversationId}`;
+      } else if (run.conversationId) {
+        convTag.textContent = run.conversationId.slice(0, 8);
+        convTag.title = `Antigravity 会话 ${run.conversationId}`;
+      } else {
+        convTag.textContent = "历史记录";
+        convTag.title = "未绑定 Antigravity 会话的历史记录";
+      }
+      modelLine.appendChild(convTag);
+    }
 
     card.appendChild(topRow);
     card.appendChild(title);
@@ -945,11 +1134,14 @@ function renderLogViewportContent(run: CodexRunMeta): void {
  * @param animateSwitch 是否触发标签切换淡入动画
  */
 function renderViewerSection(rebuildContent: boolean, animateSwitch: boolean): void {
-  let run = state.runs.find((r) => r.runId === state.selectedRunId) || null;
-  if (!run && state.runs.length > 0) {
-    state.selectedRunId = state.runs[0].runId;
-    run = state.runs[0];
+  const scopedRuns = getScopeRuns();
+  let run = scopedRuns.find((r) => r.runId === state.selectedRunId) || null;
+  if (!run && scopedRuns.length > 0) {
+    state.selectedRunId = scopedRuns[0].runId;
+    run = scopedRuns[0];
     rebuildContent = true;
+  } else if (!run) {
+    state.selectedRunId = null;
   }
 
   const sessionPill = byId<HTMLButtonElement>("sessionPill");
@@ -1000,7 +1192,10 @@ function renderViewerSection(rebuildContent: boolean, animateSwitch: boolean): v
       viewport.innerHTML = "";
       const waitLine = document.createElement("div");
       waitLine.className = "log-line log-line-dim";
-      waitLine.textContent = "等待任务启动 在对话中派发任务或从右侧会话栏选择记录";
+      waitLine.textContent =
+        !isShowingAllSessions() && state.runs.length > 0
+          ? "当前 Antigravity 会话尚无 Codex 任务 在对话中派发任务后将自动跟随 也可开启右侧「查看全部」浏览历史记录"
+          : "等待任务启动 在对话中派发任务或从右侧会话栏选择记录";
       viewport.appendChild(waitLine);
     }
     return;
@@ -1177,11 +1372,12 @@ function appendLogChunk(chunk: string): void {
  * 启停运行中任务耗时实时刷新计时器
  */
 function syncElapsedTimer(): void {
-  const hasRunning = state.runs.some((r) => r.status === "running");
+  const scopedRuns = getScopeRuns();
+  const hasRunning = scopedRuns.some((r) => r.status === "running");
   if (hasRunning && state.elapsedTimer === null) {
     state.elapsedTimer = window.setInterval(() => {
       renderHeaderStatus();
-      for (const run of state.runs) {
+      for (const run of getScopeRuns()) {
         if (run.status === "running") {
           const durText = formatDuration(run);
           const el = document.querySelector<HTMLElement>(
@@ -1230,9 +1426,11 @@ async function refreshState(preferredRunId?: string | null): Promise<void> {
     preferences?: CodexPreferences;
     runs?: CodexRunMeta[];
     activeRunId?: string | null;
+    conversationId?: string | null;
     versionInfo?: VersionInfo;
   }>("codex_app_get_state", {
     activeRunId: preferredRunId || state.selectedRunId || undefined,
+    conversationId: state.currentConversationId || undefined,
   });
 
   if (data.catalog?.models) {
@@ -1247,17 +1445,32 @@ async function refreshState(preferredRunId?: string | null): Promise<void> {
   if (data.versionInfo) {
     state.versionInfo = data.versionInfo;
   }
-
-  const targetId =
-    preferredRunId ||
-    (state.selectedRunId && state.runs.some((r) => r.runId === state.selectedRunId)
-      ? state.selectedRunId
-      : data.activeRunId || state.runs[0]?.runId || null);
-
-  renderAll(targetId === null);
-  if (targetId) {
-    await selectRun(targetId);
+  if (data.conversationId) {
+    applyConversationBinding(data.conversationId);
   }
+
+  const scopedRuns = getScopeRuns();
+  const hasScoped = (id: string | null | undefined): id is string =>
+    Boolean(id && scopedRuns.some((r) => r.runId === id));
+
+  const targetId = hasScoped(preferredRunId)
+    ? preferredRunId
+    : hasScoped(state.selectedRunId)
+    ? state.selectedRunId
+    : hasScoped(data.activeRunId)
+    ? data.activeRunId
+    : scopedRuns[0]?.runId || null;
+
+  if (targetId === null) {
+    stopPollingTimer();
+    state.selectedRunId = null;
+    resetSelectedLogBuffer();
+    renderAll(true);
+    return;
+  }
+
+  renderAll(false);
+  await selectRun(targetId);
 }
 
 /**
@@ -1269,12 +1482,7 @@ async function selectRun(runId: string): Promise<void> {
   const changed = state.selectedRunId !== runId;
   state.selectedRunId = runId;
   if (changed) {
-    state.logText = "";
-    state.logOffset = 0;
-    state.partialLineBuffer = "";
-    state.renderedLineCount = 0;
-    state.lastMessage = "";
-    state.promptPreview = "";
+    resetSelectedLogBuffer();
   }
   renderSessionRail();
   renderViewerSection(changed, changed);
@@ -1397,31 +1605,49 @@ async function checkForNewRuns(): Promise<void> {
     const data = await callAppTool<{
       runs?: CodexRunMeta[];
       preferences?: CodexPreferences;
+      conversationId?: string | null;
     }>("codex_app_get_state", {
       activeRunId: state.selectedRunId || undefined,
+      conversationId: state.currentConversationId || undefined,
     });
 
     if (data.preferences) {
       state.preferences = data.preferences;
+    }
+    if (data.conversationId) {
+      applyConversationBinding(data.conversationId);
     }
 
     if (!Array.isArray(data.runs)) {
       return;
     }
 
-    const activeRunning = data.runs.find((r) => r.status === "running");
+    const sigOf = (list: CodexRunMeta[]) =>
+      list.map((r) => `${r.runId}:${r.status}:${r.conversationId || ""}`).join("|");
+    const runsChanged = sigOf(data.runs) !== sigOf(state.runs);
+    state.runs = data.runs;
+
+    const scopedRuns = getScopeRuns();
+    const activeRunning = scopedRuns.find((r) => r.status === "running");
     if (activeRunning && activeRunning.runId !== state.selectedRunId) {
-      state.runs = data.runs;
       state.configCollapsed = true;
       renderConfigSection();
       await selectRun(activeRunning.runId);
       return;
     }
 
-    if (data.runs.length !== state.runs.length) {
-      state.runs = data.runs;
+    if (runsChanged) {
       renderHeaderStatus();
       renderSessionRail();
+      if (!scopedRuns.some((r) => r.runId === state.selectedRunId)) {
+        state.selectedRunId = scopedRuns[0]?.runId || null;
+        resetSelectedLogBuffer();
+        if (state.selectedRunId) {
+          await selectRun(state.selectedRunId);
+        } else {
+          renderViewerSection(true, false);
+        }
+      }
     }
   } catch {
     // 忽略空闲监听偶发异常
@@ -1500,13 +1726,9 @@ async function deleteRun(runId: string): Promise<void> {
   }
   if (state.selectedRunId === runId) {
     stopPollingTimer();
-    state.selectedRunId = state.runs[0]?.runId || null;
-    state.logText = "";
-    state.logOffset = 0;
-    state.partialLineBuffer = "";
-    state.renderedLineCount = 0;
-    state.lastMessage = "";
-    state.promptPreview = "";
+    const scopedRuns = getScopeRuns();
+    state.selectedRunId = scopedRuns[0]?.runId || null;
+    resetSelectedLogBuffer();
     if (state.selectedRunId) {
       await selectRun(state.selectedRunId);
       return;
@@ -1516,10 +1738,11 @@ async function deleteRun(runId: string): Promise<void> {
 }
 
 /**
- * 批量清理全部已结束的历史任务并保留运行中任务
+ * 批量清理当前可见范围内的已结束历史任务并保留运行中任务
  */
 async function clearEndedRuns(): Promise<void> {
-  const endedCount = state.runs.filter((r) => r.status !== "running").length;
+  const scopedRuns = getScopeRuns();
+  const endedCount = scopedRuns.filter((r) => r.status !== "running").length;
   if (endedCount === 0) {
     return;
   }
@@ -1543,25 +1766,78 @@ async function clearEndedRuns(): Promise<void> {
   }
   state.clearConfirmArmed = false;
 
-  const res = await callAppTool<{ runs?: CodexRunMeta[] }>("codex_app_clear_ended_runs", {});
+  const scopeConvId =
+    !isShowingAllSessions() && state.currentConversationId
+      ? state.currentConversationId
+      : undefined;
+  const res = await callAppTool<{ runs?: CodexRunMeta[] }>(
+    "codex_app_clear_ended_runs",
+    scopeConvId ? { conversationId: scopeConvId } : {}
+  );
   state.runs = Array.isArray(res.runs)
     ? res.runs
-    : state.runs.filter((r) => r.status === "running");
+    : state.runs.filter(
+        (r) =>
+          r.status === "running" ||
+          (scopeConvId ? r.conversationId !== scopeConvId : false)
+      );
 
-  if (!state.runs.some((r) => r.runId === state.selectedRunId)) {
-    state.selectedRunId = state.runs[0]?.runId || null;
-    state.logText = "";
-    state.logOffset = 0;
-    state.partialLineBuffer = "";
-    state.renderedLineCount = 0;
-    state.lastMessage = "";
-    state.promptPreview = "";
+  const nextScoped = getScopeRuns();
+  if (!nextScoped.some((r) => r.runId === state.selectedRunId)) {
+    stopPollingTimer();
+    state.selectedRunId = nextScoped[0]?.runId || null;
+    resetSelectedLogBuffer();
     if (state.selectedRunId) {
       await selectRun(state.selectedRunId);
       return;
     }
   }
   renderAll(true);
+}
+
+/**
+ * 切换是否查看全部 Antigravity 会话的历史记录
+ *
+ * @param forceValue 可选的强制目标状态
+ */
+function toggleShowAllSessions(forceValue?: boolean): void {
+  if (isGlobalViewMode()) {
+    return;
+  }
+  const next =
+    typeof forceValue === "boolean" ? forceValue : !state.showAllSessions;
+  if (next === state.showAllSessions) {
+    return;
+  }
+  state.showAllSessions = next;
+  state.clearConfirmArmed = false;
+  if (state.clearConfirmTimer !== null) {
+    window.clearTimeout(state.clearConfirmTimer);
+    state.clearConfirmTimer = null;
+  }
+
+  const scopedRuns = getScopeRuns();
+  if (state.selectedRunId && !scopedRuns.some((r) => r.runId === state.selectedRunId)) {
+    stopPollingTimer();
+    const nextId = scopedRuns[0]?.runId || null;
+    state.selectedRunId = nextId;
+    resetSelectedLogBuffer();
+    if (nextId) {
+      renderHeaderStatus();
+      void selectRun(nextId);
+      return;
+    }
+    renderAll(true);
+    return;
+  }
+
+  if (!state.selectedRunId && scopedRuns.length > 0) {
+    renderHeaderStatus();
+    void selectRun(scopedRuns[0].runId);
+    return;
+  }
+
+  renderAll(false);
 }
 
 /**
@@ -1737,6 +2013,10 @@ function bindDomEvents(): void {
   byId<HTMLDivElement>("narrowBackdrop").addEventListener("click", () => {
     state.drawerOpenNarrow = false;
     renderSessionRail();
+  });
+
+  byId<HTMLButtonElement>("showAllSessionsSwitch").addEventListener("click", () => {
+    toggleShowAllSessions();
   });
 
   byId<HTMLInputElement>("historySearchInput").addEventListener("input", (ev) => {
@@ -1985,6 +2265,13 @@ function applyHostContext(ctx: ReturnType<App["getHostContext"]>): void {
   if (ctx.styles?.variables) {
     applyHostStyleVariables(ctx.styles.variables);
   }
+  const detectedConvId = extractConversationIdFromContext(ctx as Record<string, unknown>);
+  if (detectedConvId && applyConversationBinding(detectedConvId)) {
+    renderAll(!state.selectedRunId);
+    if (state.selectedRunId) {
+      void selectRun(state.selectedRunId);
+    }
+  }
 }
 
 /**
@@ -1998,7 +2285,13 @@ async function bootstrap(): Promise<void> {
   };
 
   app.ontoolinput = (params) => {
-    const args = (params?.arguments || {}) as { runId?: string };
+    const args = (params?.arguments || {}) as {
+      runId?: string;
+      conversationId?: string;
+    };
+    if (args.conversationId) {
+      applyConversationBinding(args.conversationId);
+    }
     if (args.runId) {
       void selectRun(args.runId);
     }
@@ -2011,6 +2304,7 @@ async function bootstrap(): Promise<void> {
       runs?: CodexRunMeta[];
       activeRunId?: string;
       runId?: string;
+      conversationId?: string | null;
       versionInfo?: VersionInfo;
     };
     if (sc.catalog?.models) {
@@ -2036,15 +2330,34 @@ async function bootstrap(): Promise<void> {
         String(b.startedAt || "").localeCompare(String(a.startedAt || ""))
       );
     }
-    const targetId = sc.activeRunId || sc.runId || null;
-    const targetRun = targetId ? state.runs.find((r) => r.runId === targetId) : null;
+
+    const requestedId = sc.activeRunId || sc.runId || null;
+    const requestedRun = requestedId
+      ? state.runs.find((r) => r.runId === requestedId) || null
+      : null;
+    const resolvedConvId = sc.conversationId || requestedRun?.conversationId || null;
+    if (resolvedConvId) {
+      applyConversationBinding(resolvedConvId);
+    }
+
+    const scopedRuns = getScopeRuns();
+    const targetId =
+      requestedId && scopedRuns.some((r) => r.runId === requestedId)
+        ? requestedId
+        : scopedRuns[0]?.runId || null;
+    const targetRun = targetId ? scopedRuns.find((r) => r.runId === targetId) || null : null;
     if (targetRun && targetRun.status === "running") {
       state.configCollapsed = true;
     }
-    renderAll(targetId === null);
-    if (targetId) {
-      void selectRun(targetId);
+    if (targetId === null) {
+      stopPollingTimer();
+      state.selectedRunId = null;
+      resetSelectedLogBuffer();
+      renderAll(true);
+      return;
     }
+    renderAll(false);
+    void selectRun(targetId);
   };
 
   app.ontoolcancelled = () => {
@@ -2052,7 +2365,14 @@ async function bootstrap(): Promise<void> {
   };
 
   await app.connect();
-  applyHostContext(app.getHostContext());
+  const initialCtx = app.getHostContext();
+  const initialConvId = extractConversationIdFromContext(
+    initialCtx as Record<string, unknown>
+  );
+  if (initialConvId) {
+    state.currentConversationId = initialConvId;
+  }
+  applyHostContext(initialCtx);
   await refreshState();
   syncIdleWatcher();
 }

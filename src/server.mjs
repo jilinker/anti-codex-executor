@@ -83,6 +83,10 @@ function buildToolDefinitions() {
             type: "string",
             description: "可选，指定打开后默认聚焦的任务 ID。",
           },
+          conversationId: {
+            type: "string",
+            description: "可选，当前 Antigravity 会话 ID，用于将右侧控制台默认绑定并过滤到该会话对应的 Codex 任务。",
+          },
         },
         additionalProperties: false,
       },
@@ -109,6 +113,10 @@ function buildToolDefinitions() {
           cwd: {
             type: "string",
             description: "start/resume/review 必填，目标仓库或工作目录绝对路径。",
+          },
+          conversationId: {
+            type: "string",
+            description: "可选，建议在 start/resume/review 时传入当前 Antigravity 会话 ID（<user_information> 中的 Conversation ID），以便 Codex 控制台默认只跟随当前会话。",
           },
           prompt: {
             type: "string",
@@ -184,6 +192,9 @@ function buildToolDefinitions() {
           activeRunId: {
             type: "string",
           },
+          conversationId: {
+            type: "string",
+          },
         },
         additionalProperties: false,
       },
@@ -255,10 +266,14 @@ function buildToolDefinitions() {
     },
     {
       name: "codex_app_clear_ended_runs",
-      description: "供控制台界面批量清理全部已结束的历史任务。",
+      description: "供控制台界面批量清理已结束的历史任务，传入 conversationId 时仅清理该会话的任务。",
       inputSchema: {
         type: "object",
-        properties: {},
+        properties: {
+          conversationId: {
+            type: "string",
+          },
+        },
         additionalProperties: false,
       },
       _meta: APP_ONLY_META,
@@ -324,14 +339,47 @@ function errorResult(message) {
 }
 
 /**
+ * 从工具入参或 MCP 请求元信息中提取 Antigravity 会话标识
+ *
+ * @param input 工具入参对象
+ * @param request 原始 MCP 请求对象
+ * @return 提取到的会话标识或 null
+ */
+function extractConversationId(input, request) {
+  const meta = request?.params?._meta && typeof request.params._meta === "object"
+    ? request.params._meta
+    : {};
+  const nestedConv =
+    meta["com.google.antigravity/conversation"] &&
+    typeof meta["com.google.antigravity/conversation"] === "object"
+      ? meta["com.google.antigravity/conversation"]
+      : {};
+  const candidates = [
+    input?.conversationId,
+    meta.conversationId,
+    meta["com.google.antigravity/conversationId"],
+    nestedConv.conversationId,
+    meta.cascadeId,
+  ];
+  for (const item of candidates) {
+    if (typeof item === "string" && item.trim()) {
+      return item.trim();
+    }
+  }
+  return null;
+}
+
+/**
  * 按动作类型分发统一的 codex_run 调度请求
  *
  * @param input 统一调度参数对象
  * @param manager 任务管理器实例
+ * @param request 原始 MCP 请求对象
  * @return 工具执行结果 Promise
  */
-async function handleCodexRunAction(input, manager) {
+async function handleCodexRunAction(input, manager, request) {
   const action = String(input.action || "").trim();
+  const conversationId = extractConversationId(input, request);
 
   switch (action) {
     case "preferences": {
@@ -348,7 +396,7 @@ async function handleCodexRunAction(input, manager) {
     }
 
     case "start": {
-      const run = manager.startRun(input);
+      const run = manager.startRun({ ...input, conversationId });
       const runs = manager.listRuns();
       const preferences = manager.getPreferences();
       const text = [
@@ -361,6 +409,7 @@ async function handleCodexRunAction(input, manager) {
       return okResult(text, {
         runId: run.runId,
         activeRunId: run.runId,
+        conversationId: run.conversationId || null,
         run,
         runs,
         preferences,
@@ -368,7 +417,7 @@ async function handleCodexRunAction(input, manager) {
     }
 
     case "resume": {
-      const run = manager.resumeRun(input);
+      const run = manager.resumeRun({ ...input, conversationId });
       const runs = manager.listRuns();
       const preferences = manager.getPreferences();
       const text = [
@@ -379,6 +428,7 @@ async function handleCodexRunAction(input, manager) {
       return okResult(text, {
         runId: run.runId,
         activeRunId: run.runId,
+        conversationId: run.conversationId || null,
         run,
         runs,
         preferences,
@@ -386,7 +436,7 @@ async function handleCodexRunAction(input, manager) {
     }
 
     case "review": {
-      const run = manager.startReview(input);
+      const run = manager.startReview({ ...input, conversationId });
       const runs = manager.listRuns();
       const preferences = manager.getPreferences();
       const text = [
@@ -397,6 +447,7 @@ async function handleCodexRunAction(input, manager) {
       return okResult(text, {
         runId: run.runId,
         activeRunId: run.runId,
+        conversationId: run.conversationId || null,
         run,
         runs,
         preferences,
@@ -449,9 +500,10 @@ async function handleCodexRunAction(input, manager) {
  * @param name 工具名称
  * @param args 工具入参对象
  * @param manager 任务管理器实例
+ * @param request 原始 MCP 请求对象
  * @return 工具执行结果 Promise
  */
-async function handleToolCall(name, args, manager) {
+async function handleToolCall(name, args, manager, request) {
   const input = args && typeof args === "object" ? args : {};
 
   switch (name) {
@@ -459,7 +511,16 @@ async function handleToolCall(name, args, manager) {
       const catalog = loadCodexCatalog();
       const preferences = manager.getPreferences();
       const runs = manager.listRuns();
-      const activeRunId = input.runId || runs[0]?.runId || null;
+      let conversationId = extractConversationId(input, request);
+      if (!conversationId && input.runId) {
+        const matched = runs.find((r) => r.runId === input.runId);
+        conversationId = matched?.conversationId || null;
+      }
+      const activeRunId = input.runId
+        ? input.runId
+        : conversationId
+        ? runs.find((r) => r.conversationId === conversationId)?.runId || null
+        : runs[0]?.runId || null;
       const summary = [
         `Codex 控制台已就绪`,
         `当前主模型: ${preferences.model} (推理深度: ${preferences.reasoningEffort})`,
@@ -471,12 +532,13 @@ async function handleToolCall(name, args, manager) {
         preferences,
         runs,
         activeRunId,
+        conversationId,
         versionInfo: getVersionInfo(PLUGIN_ROOT),
       });
     }
 
     case "codex_run":
-      return await handleCodexRunAction(input, manager);
+      return await handleCodexRunAction(input, manager, request);
 
     case "codex_app_cancel_run": {
       const run = manager.cancelRun(input.runId);
@@ -490,12 +552,18 @@ async function handleToolCall(name, args, manager) {
       const catalog = loadCodexCatalog();
       const preferences = manager.getPreferences();
       const runs = manager.listRuns();
-      const activeRunId = input.activeRunId || runs[0]?.runId || null;
+      const conversationId = extractConversationId(input, request);
+      const activeRunId = input.activeRunId
+        ? input.activeRunId
+        : conversationId
+        ? runs.find((r) => r.conversationId === conversationId)?.runId || null
+        : runs[0]?.runId || null;
       return okResult("ok", {
         catalog,
         preferences,
         runs,
         activeRunId,
+        conversationId,
         versionInfo: getVersionInfo(PLUGIN_ROOT),
       });
     }
@@ -516,7 +584,8 @@ async function handleToolCall(name, args, manager) {
     }
 
     case "codex_app_clear_ended_runs": {
-      const res = manager.clearEndedRuns();
+      const conversationId = extractConversationId(input, request);
+      const res = manager.clearEndedRuns(conversationId);
       return okResult("cleared", res);
     }
 
@@ -573,7 +642,8 @@ async function main() {
       return await handleToolCall(
         request.params.name,
         request.params.arguments,
-        manager
+        manager,
+        request
       );
     } catch (err) {
       return errorResult(err?.message || String(err));
