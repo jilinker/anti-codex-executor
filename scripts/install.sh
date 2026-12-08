@@ -118,7 +118,7 @@ fi
 mkdir -p "${TARGET_DIR}"
 
 # 保留插件目录内可能存在的历史运行时数据 .data 并覆盖更新代码与构建产物
-for entry in plugin.json mcp_config.json package.json package-lock.json README.md CHANGELOG.md; do
+for entry in plugin.json mcp_config.json package.json package-lock.json README.md CHANGELOG.md LICENSE; do
   if [ -f "${REPO_ROOT}/${entry}" ]; then
     cp -f "${REPO_ROOT}/${entry}" "${TARGET_DIR}/${entry}"
   fi
